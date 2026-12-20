@@ -1,0 +1,328 @@
+// Phase 3 schema. PRD v1.5 approved data model (P1, P5):
+// UUID primary/foreign keys, normalised textures, no print_areas table,
+// mutable sessions, immutable design_configurations/exports, internal rate-limit table.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../generated/prisma"
+  moduleFormat = "esm"
+  runtime      = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  user
+  admin
+}
+
+enum ThemePreference {
+  light
+  dark
+}
+
+enum CategoryKind {
+  apparel
+  accessory
+  other
+}
+
+enum CatalogStatus {
+  active
+  hidden
+}
+
+enum GarmentStatus {
+  draft
+  active
+  archived
+}
+
+enum TextureType {
+  base_color
+  normal
+  roughness
+  thumbnail
+  other
+}
+
+enum AssetKind {
+  image
+  logo
+  other
+}
+
+enum AssetStatus {
+  pending
+  ready
+  failed
+}
+
+enum ProjectStatus {
+  draft
+  saved
+  archived
+}
+
+enum ExportType {
+  panel_png
+  snapshot_png
+  spec_pdf
+}
+
+enum ExportStatus {
+  ready
+  failed
+}
+
+enum ExportSourceType {
+  saved
+  unsaved
+}
+
+model User {
+  id                String           @id @default(uuid()) @db.Uuid
+  email             String           @unique @db.VarChar(320)
+  passwordHash      String           @map("password_hash") @db.VarChar(255)
+  displayName       String           @map("display_name") @db.VarChar(80)
+  role              UserRole         @default(user)
+  themePreference   ThemePreference? @map("theme_preference")
+  emailVerifiedAt   DateTime?        @map("email_verified_at") @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt         DateTime?        @map("deleted_at") @db.Timestamptz(3)
+  sessions          Session[]
+  uploadedAssets    UploadedAsset[]
+  projects          Project[]
+  exports           Export[]
+
+  @@map("users")
+}
+
+// Mutable for revocation and rotation bookkeeping; never part of append-only tables.
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId], map: "sessions_user_id_idx")
+  @@map("sessions")
+}
+
+model ProductCategory {
+  id            String         @id @default(uuid()) @db.Uuid
+  slug          String         @unique @db.VarChar(80)
+  name          String         @db.VarChar(120)
+  description   String?        @db.Text
+  kind          CategoryKind   @default(apparel)
+  status        CatalogStatus  @default(active)
+  sortOrder     Int            @default(0) @map("sort_order")
+  createdAt     DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  garmentModels GarmentModel[]
+  materials     Material[]
+
+  @@index([status, sortOrder], map: "product_categories_status_sort_order_idx")
+  @@map("product_categories")
+}
+
+model GarmentModel {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  categoryId          String                  @map("category_id") @db.Uuid
+  slug                String                  @db.VarChar(80)
+  name                String                  @db.VarChar(120)
+  description         String?                 @db.Text
+  status              GarmentStatus           @default(draft)
+  thumbnailAssetKey   String?                 @map("thumbnail_asset_key") @db.Text
+  activeVersionId     String?                 @map("active_version_id") @db.Uuid
+  defaultMaterialId   String?                 @map("default_material_id") @db.Uuid
+  createdAt           DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
+  category            ProductCategory         @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  activeVersion       GarmentModelVersion?    @relation("ActiveGarmentModelVersion", fields: [activeVersionId], references: [id], onDelete: SetNull)
+  defaultMaterial     Material?               @relation("DefaultGarmentMaterial", fields: [defaultMaterialId], references: [id], onDelete: SetNull)
+  versions            GarmentModelVersion[]   @relation("GarmentModelVersions")
+  projects            Project[]
+
+  @@unique([categoryId, slug], map: "garment_models_category_id_slug_key")
+  @@index([categoryId], map: "garment_models_category_id_idx")
+  @@index([status, categoryId], map: "garment_models_status_category_id_idx")
+  @@index([activeVersionId], map: "garment_models_active_version_id_idx")
+  @@index([defaultMaterialId], map: "garment_models_default_material_id_idx")
+  @@map("garment_models")
+}
+
+model GarmentModelVersion {
+  id              String            @id @default(uuid()) @db.Uuid
+  garmentModelId  String            @map("garment_model_id") @db.Uuid
+  versionLabel    String            @map("version_label") @db.VarChar(32)
+  modelAssetKey   String            @map("model_asset_key") @db.Text
+  manifestAssetKey String?          @map("manifest_asset_key") @db.Text
+  manifest        Json              @db.JsonB
+  polycount       Int?
+  publishedAt     DateTime?         @map("published_at") @db.Timestamptz(3)
+  isActive        Boolean           @default(false) @map("is_active")
+  createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+  garmentModel    GarmentModel      @relation("GarmentModelVersions", fields: [garmentModelId], references: [id], onDelete: Restrict)
+  activeForModels GarmentModel[]    @relation("ActiveGarmentModelVersion")
+  projects        Project[]
+
+  @@unique([garmentModelId, versionLabel], map: "garment_model_versions_model_version_key")
+  @@index([garmentModelId], map: "garment_model_versions_garment_model_id_idx")
+  @@index([isActive], map: "garment_model_versions_is_active_idx")
+  @@map("garment_model_versions")
+}
+
+model Material {
+  id                  String           @id @default(uuid()) @db.Uuid
+  name                String           @db.VarChar(120)
+  slug                String           @unique @db.VarChar(80)
+  categoryId          String?          @map("category_id") @db.Uuid
+  defaultColorHex     String?          @map("default_color_hex") @db.VarChar(9)
+  metalness           Float            @default(0)
+  roughness           Float            @default(0.8)
+  uvScale             Float            @default(1) @map("uv_scale")
+  status              CatalogStatus    @default(active)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  category            ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  textures            Texture[]
+  defaultForModels    GarmentModel[]   @relation("DefaultGarmentMaterial")
+
+  @@index([categoryId], map: "materials_category_id_idx")
+  @@index([status], map: "materials_status_idx")
+  @@map("materials")
+}
+
+model Texture {
+  id         String      @id @default(uuid()) @db.Uuid
+  materialId String      @map("material_id") @db.Uuid
+  type       TextureType
+  storageKey String      @map("storage_key") @db.Text
+  width      Int?
+  height     Int?
+  format     String      @db.VarChar(32)
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  material   Material    @relation(fields: [materialId], references: [id], onDelete: Cascade)
+
+  @@index([materialId], map: "textures_material_id_idx")
+  @@map("textures")
+}
+
+model UploadedAsset {
+  id               String      @id @default(uuid()) @db.Uuid
+  userId           String      @map("user_id") @db.Uuid
+  kind             AssetKind
+  storageKey       String      @unique @map("storage_key") @db.Text
+  originalFilename String      @map("original_filename") @db.Text
+  mimeType         String      @map("mime_type") @db.VarChar(100)
+  sizeBytes        Int         @map("size_bytes")
+  width            Int?
+  height           Int?
+  status           AssetStatus @default(pending)
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  user             User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt], map: "uploaded_assets_user_id_created_at_idx")
+  @@index([userId, status], map: "uploaded_assets_user_id_status_idx")
+  @@map("uploaded_assets")
+}
+
+model Project {
+  id                           String                @id @default(uuid()) @db.Uuid
+  userId                       String                @map("user_id") @db.Uuid
+  garmentModelId               String                @map("garment_model_id") @db.Uuid
+  garmentModelVersionId        String                @map("garment_model_version_id") @db.Uuid
+  name                         String                @db.VarChar(120)
+  status                       ProjectStatus         @default(draft)
+  thumbnailStorageKey          String?               @map("thumbnail_storage_key") @db.Text
+  currentDesignConfigurationId String?               @unique @map("current_design_configuration_id") @db.Uuid
+  lastSavedAt                  DateTime?             @map("last_saved_at") @db.Timestamptz(3)
+  createdAt                    DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                    DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt                    DateTime?             @map("deleted_at") @db.Timestamptz(3)
+  user                         User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  garmentModel                 GarmentModel          @relation(fields: [garmentModelId], references: [id], onDelete: Restrict)
+  garmentModelVersion          GarmentModelVersion   @relation(fields: [garmentModelVersionId], references: [id], onDelete: Restrict)
+  currentDesignConfiguration   DesignConfiguration?  @relation("ProjectCurrentConfiguration", fields: [currentDesignConfigurationId], references: [id], onDelete: SetNull)
+  designConfigurations         DesignConfiguration[] @relation("ProjectDesignConfigurations")
+  exports                      Export[]
+
+  @@index([userId, updatedAt(sort: Desc)], map: "projects_user_id_updated_at_idx")
+  @@index([garmentModelId], map: "projects_garment_model_id_idx")
+  @@index([garmentModelVersionId], map: "projects_garment_model_version_id_idx")
+  @@map("projects")
+}
+
+// Immutable append-only rows: no updated_at, no update/delete service paths,
+// and database triggers reject UPDATE/DELETE (see initial migration).
+model DesignConfiguration {
+  id              String       @id @default(uuid()) @db.Uuid
+  projectId       String       @map("project_id") @db.Uuid
+  version         Int
+  schemaVersion   Int          @map("schema_version")
+  designState     Json         @map("design_state") @db.JsonB
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  project         Project      @relation("ProjectDesignConfigurations", fields: [projectId], references: [id], onDelete: Restrict)
+  currentForProject Project?   @relation("ProjectCurrentConfiguration")
+  exports         Export[]     @relation("ExportDesignConfiguration")
+
+  @@unique([projectId, version], map: "design_configurations_project_id_version_key")
+  @@unique([id, version], map: "design_configurations_id_version_key")
+  @@map("design_configurations")
+}
+
+// Immutable append-only export metadata. CHECK and triggers in the initial migration
+// enforce source_type provenance and reject UPDATE/DELETE.
+model Export {
+  id                    String              @id @default(uuid()) @db.Uuid
+  projectId             String              @map("project_id") @db.Uuid
+  userId                String              @map("user_id") @db.Uuid
+  type                  ExportType
+  panelKey              String?             @map("panel_key") @db.VarChar(64)
+  filename              String              @db.VarChar(255)
+  storageKey            String              @unique @map("storage_key") @db.Text
+  mimeType              String              @map("mime_type") @db.VarChar(100)
+  sizeBytes             Int                 @map("size_bytes")
+  status                ExportStatus        @default(ready)
+  sourceType            ExportSourceType    @map("source_type")
+  designConfigurationId String?             @map("design_configuration_id") @db.Uuid
+  designVersion         Int?                @map("design_version")
+  unsavedStateId        String?             @map("unsaved_state_id") @db.Uuid
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  project               Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  designConfiguration   DesignConfiguration? @relation("ExportDesignConfiguration", fields: [designConfigurationId, designVersion], references: [id, version], onDelete: Restrict)
+
+  @@index([projectId, createdAt], map: "exports_project_id_created_at_idx")
+  @@index([userId], map: "exports_user_id_idx")
+  @@index([designConfigurationId, designVersion], map: "exports_design_configuration_idx")
+  @@map("exports")
+}
+
+// Internal technical table for the P7 Neon-backed rate limiter. Not a domain entity,
+// never exposed by the API, and stores only hashed rate-limit subjects (no user content).
+model InternalRateLimitBucket {
+  id          String   @id @default(uuid()) @db.Uuid
+  scope       String   @db.VarChar(64)
+  subjectHash String   @map("subject_hash") @db.Char(64)
+  windowStart DateTime @map("window_start") @db.Timestamptz(3)
+  count       Int      @default(0)
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([scope, subjectHash, windowStart], map: "internal_rate_limit_buckets_bucket_key")
+  @@index([expiresAt], map: "internal_rate_limit_buckets_expires_at_idx")
+  @@map("internal_rate_limit_buckets")
+}

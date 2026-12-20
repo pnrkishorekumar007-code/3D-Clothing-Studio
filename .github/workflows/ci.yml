@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/clothing_studio_test?schema=public
+  DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/clothing_studio_test?schema=public
+  TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/clothing_studio_test?schema=public
+  APP_ORIGIN: http://localhost:3000
+  CSRF_KEY_CURRENT_ID: ci-current
+  CSRF_KEY_CURRENT: Y2ktY3VycmVudC1jc3JmLWtleS0wMTIzNDU2Nzg5eHg=
+  CSRF_KEY_PREVIOUS_ID: ci-previous
+  CSRF_KEY_PREVIOUS: Y2ktcHJldmlvdXMtY3NyZi1rZXktMDEyMzQ1Njd4eHg=
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: source-code
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: clothing_studio_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: source-code/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema
+        run: npx prisma validate
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
+
+      - name: Seed catalogue development data
+        run: npm run db:seed
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
